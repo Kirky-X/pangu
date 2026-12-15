@@ -38,7 +38,7 @@ npx skills add Kirky-X/pangu --agent claude-code -y
 Prerequisites: the target language toolchain (e.g. `uv` for Python, `cargo` for Rust); `$SKILL` is the skill install directory (e.g. `~/.zcode/skills/pangu`).
 
 ```bash
-cd /path/to/project   # An empty dir works best; running init in an existing project overwrites some config — confirm first
+cd /path/to/project   # Start in an empty directory; generate templates separately before adopting them in an existing project
 
 # Language init (self-contained: native scaffold + harness templates + placeholder rendering + .pangu-meta + git init + local hooks)
 bash "$SKILL/scripts/init-python.sh" my-project
@@ -52,6 +52,8 @@ bash "$SKILL/scripts/init-multi.sh" rust,python,node my-monorepo   # coexisting 
 # Skill-repo init (meta mode)
 bash "$SKILL/scripts/init-skill.sh" my-skill --cn-name 我的技能
 ```
+
+For an existing project, generate `--templates-only` output in a separate empty directory and compare it first. When overlaying directly, the scripts stop before writing on CI, hooks config, or other template destination conflicts. They preserve an existing `.gitignore` and neither install local hooks nor stage files. Disable flags skip new Release/CodeQL workflows without deleting old ones. Full initialization can still update language dependency manifests; it is not a preview.
 
 After init, follow the printed next steps: enable a local hook (`pre-commit install` / `lefthook install` / `prek install`, pick one — configs are generated) → reproduce CI commands locally until green (including diff coverage) → configure publish secrets (optional) → push to trigger CI / push a `v*` tag to trigger Release. Health-check the generated project: `bash "$SKILL/scripts/doctor.sh" "$(pwd)"`.
 

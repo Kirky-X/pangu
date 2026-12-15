@@ -25,7 +25,9 @@ merge_pom_plugins() {
   [ -f "$pom" ] || { warn "merge_pom_plugins: pom 不存在 ($pom)，跳过"; return 0; }
   [ -f "$snippet" ] || { warn "merge_pom_plugins: snippet 不存在 ($snippet)，跳过"; return 0; }
 
-  local tmp="${pom}.pangu.tmp"
+  local tmp
+  tmp="$(mktemp "${pom}.pangu.XXXXXX")"
+  cp -p "$pom" "$tmp"
   # awk 提取 snippet 三块并注入 pom；getline 读 snippet，index/substr 定位标签块。
   awk -v snippet="$snippet" '
     function extract(text, tag,   opn, cls, p1, p2) {
@@ -91,6 +93,9 @@ merge_pom_plugins() {
 ARTIFACT="${1:-app}"
 GROUP_ID="${JAVA_GROUP_ID:-com.example}"
 
+target="$ARTIFACT"
+if [ "$PANGU_TEMPLATES_ONLY" = "1" ] && [ -z "${1:-}" ]; then target="."; fi
+preflight_target "$target" java
 # 幂等保护：检测目标目录是否已有 pom.xml
 if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
   warn "templates-only：跳过 mvn archetype 脚手架（冒烟测试/存量目录叠加用）"
@@ -120,7 +125,9 @@ copy_lang java
 # 合并质量插件片段（spotless/checkstyle/spotbugs-findsecbugs/jacoco/owasp-depcheck）
 # templates/java/pom-plugins.snippet.xml → pom.xml，参照 init-node.sh 的 prettier.snippet.json 合并模式：
 # 程序化确定性合并 + xmllint 校验 + 成功后删 snippet；失败则保留 snippet 供手动合并（不破坏生成 pom）。
-merge_pom_plugins "$PROJ_DIR/pom.xml" "$PROJ_DIR/pom-plugins.snippet.xml"
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then
+  merge_pom_plugins "$PROJ_DIR/pom.xml" "$PROJ_DIR/pom-plugins.snippet.xml"
+fi
 
 git_init
 install_hooks

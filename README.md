@@ -48,7 +48,7 @@ npx skills add Kirky-X/pangu --agent claude-code -y
 前置条件：目标语言工具链（如 Python 需 `uv`，Rust 需 `cargo`）；`$SKILL` 为 skill 安装目录（如 `~/.zcode/skills/pangu`）。
 
 ```bash
-cd /path/to/project   # 空目录最佳；已有项目目录会被覆盖部分配置，先确认
+cd /path/to/project   # 从空目录初始化最省事；存量项目先生成模板、比较增量
 
 # 语言初始化（脚本自包含：语言脚手架 + harness 模板 + 占位符渲染 + .pangu-meta + git init + 装 hooks）
 bash "$SKILL/scripts/init-python.sh" my-project
@@ -62,6 +62,8 @@ bash "$SKILL/scripts/init-multi.sh" rust,python,node my-monorepo   # 并存型
 # skill 仓库初始化（meta 模式）
 bash "$SKILL/scripts/init-skill.sh" my-skill --cn-name 我的技能
 ```
+
+对于已有项目，先在独立空目录以 `--templates-only` 生成模板再比较。直接叠加时，CI、hooks 配置及其他模板路径冲突会在写入前报错；保留已有 `.gitignore`，不自动装 hooks 或暂存。跳过 Release/CodeQL 只是不生成新模板，不会删除旧工作流。完整初始化仍可按语言修改依赖清单，不是只读预览。
 
 初始化后按提示：启用本地 hook（`pre-commit install` / `lefthook install` / `prek install` 三选一，配置已生成）→ 本地复现 CI 等价命令全绿（含 diff coverage）→ 配置发布 secret（可选）→ push 触发 CI / 推 `v*` tag 触发 Release。诊断已生成项目：`bash "$SKILL/scripts/doctor.sh" "$(pwd)"`。
 

@@ -13,6 +13,7 @@ set -- ${PANGU_POSITIONAL[@]+"${PANGU_POSITIONAL[@]}"}
 require_cmd composer
 
 PROJ_NAME="${1:-}"
+preflight_target "$PROJ_NAME" php
 if [ -n "$PROJ_NAME" ]; then
   mkdir -p "$PROJ_NAME" && cd "$PROJ_NAME"
 fi

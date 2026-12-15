@@ -13,16 +13,24 @@ parse_harness_args "$@"
 set -- ${PANGU_POSITIONAL[@]+"${PANGU_POSITIONAL[@]}"}
 
 PROJ_NAME="${1:-}"
+preflight_target "$PROJ_NAME" cpp
 if [ -n "$PROJ_NAME" ]; then
   mkdir -p "$PROJ_NAME" && cd "$PROJ_NAME"
 fi
 # shellcheck disable=SC2034  # harness_finalize 读取
 PROJ_DIR="$(pwd)"
 
-# cpp 骨架是纯文件操作（无工具链依赖），templates-only 也照常生成，保持断言结构完整
-mkdir -p src include tests
-if [ ! -f src/main.cpp ]; then
-  cat > src/main.cpp <<'CPP'
+# 仅模板模式不创建语言骨架；普通模式保留现有 main.cpp。
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then
+  for dir in src include tests; do
+    [ ! -L "$dir" ] || die "骨架目录是软链接：$dir"
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then die "骨架路径不是目录：$dir"; fi
+  done
+  [ ! -L src/main.cpp ] || die "骨架文件是软链接：src/main.cpp"
+  if [ -e src/main.cpp ] && [ ! -f src/main.cpp ]; then die "骨架路径不是文件：src/main.cpp"; fi
+  mkdir -p src include tests
+  if [ ! -f src/main.cpp ]; then
+    cat > src/main.cpp <<'CPP'
 #include <iostream>
 
 int main() {
@@ -30,8 +38,9 @@ int main() {
     return 0;
 }
 CPP
+  fi
+  log "C/C++ 骨架已生成 (src/ include/ tests/)"
 fi
-log "C/C++ 骨架已生成 (src/ include/ tests/)"
 
 copy_common
 copy_lang cpp   # 模板含 CMakeLists.txt / ci.yml / lefthook.yml / .pre-commit-config.yaml / .gitignore（clang-format/clang-tidy 由 CI 安装执行，无独立模板文件）

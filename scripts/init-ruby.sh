@@ -13,6 +13,7 @@ set -- ${PANGU_POSITIONAL[@]+"${PANGU_POSITIONAL[@]}"}
 require_cmd bundle
 
 PROJ_NAME="${1:-}"
+preflight_target "$PROJ_NAME" ruby
 if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
   if [ -n "$PROJ_NAME" ]; then
     mkdir -p "$PROJ_NAME" && cd "$PROJ_NAME"   # 目录创建原本由 bundle gem 承担

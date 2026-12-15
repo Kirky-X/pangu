@@ -8,7 +8,7 @@ TPL_COMMON="$SKILL_DIR/templates/common"
 
 # --- 版本常量与 harness 默认参数 ---
 # COV_THRESHOLD 是覆盖率门禁默认阈值；init 脚本可用 --cov <N> / --profile <core|tool> 覆盖
-# （渲染进模板的 __PANGU_COV__ 占位符，见 render_placeholders）
+# （渲染进模板的 __PANGU_COV__ 占位符，见 copy_template）
 # shellcheck disable=SC2034  # parse_harness_args 与冒烟测试读取
 COV_THRESHOLD=80
 # shellcheck disable=SC2034
@@ -86,14 +86,6 @@ parse_harness_args() {
   done
 }
 
-# templates_only 收尾：清理未合并的 snippet（脚手架/依赖安装被跳过，snippet 无从合并）
-templates_only_cleanup() {
-  [ "$PANGU_TEMPLATES_ONLY" = "1" ] || return 0
-  rm -f "$PROJ_DIR"/cargo-profile.snippet.toml "$PROJ_DIR"/pyproject-tooling.toml \
-        "$PROJ_DIR"/eslint-flat.snippet.js "$PROJ_DIR"/prettier.snippet.json \
-        "$PROJ_DIR"/pom-plugins.snippet.xml
-}
-
 # --- 幂等保护 ---
 # check_idempotent <manifest_file> <lang>
 # 检测目标目录是否已有语言 manifest 文件，已有则 warn 并跳过脚手架。
@@ -123,122 +115,204 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1（请先安装后再运行本脚本）"
 }
 
-# copy_common — 拷贝通用 GitHub 生态文件到 $PROJ_DIR
-# --no-codeql 裁剪 codeql.yml；--changelog release-please 附加 release-please.yml（默认不生成）
+# 检查真实模板目的地；计划与写入复用 copy_common/copy_lang 的同一套路由。
+# 存量项目只叠加新文件，不自动改 Git 索引或安装 hooks。
+PANGU_EXISTING_TARGET=0
+PANGU_KEEP_GITIGNORE=0
+PANGU_PREFLIGHT=0
+PANGU_CONFLICT=0
+PANGU_GIT_ROOT=0
+PANGU_HAS_HEAD=0
+
+output_available() {
+  local path="$1" parent="$1" rel known
+  while [ "$parent" != "$PROJ_DIR" ]; do
+    [ ! -L "$parent" ] || return 1
+    if [ "$parent" != "$path" ] && [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      return 1
+    fi
+    parent="${parent%/*}"
+  done
+  [ ! -e "$path" ] || return 1
+
+  # 工作区里看不到，不代表路径未占用：索引或 HEAD 仍可能含删除、稀疏检出的文件。
+  if [ "$PANGU_GIT_ROOT" = "1" ]; then
+    rel="${path#"$PROJ_DIR"/}"
+    known="$(git --literal-pathspecs -C "$PROJ_DIR" ls-files --cached -- "$rel")" \
+      || die "无法检查 Git 索引：$rel"
+    [ -z "$known" ] || return 1
+    if [ "$PANGU_HAS_HEAD" = "1" ]; then
+      known="$(git --literal-pathspecs -C "$PROJ_DIR" ls-tree -r --name-only HEAD -- "$rel")" \
+        || die "无法读取 HEAD：$rel"
+      [ -z "$known" ] || return 1
+    fi
+  fi
+}
+
+reserve_output() {
+  local path="$1"
+  if [ "$PANGU_PREFLIGHT" = "1" ]; then
+    if ! output_available "$path"; then
+      PANGU_CONFLICT=1
+      warn "目标冲突（保留原样）：${path#"$PROJ_DIR"/}"
+    fi
+  elif [ "$PANGU_EXISTING_TARGET" = "1" ]; then
+    output_available "$path" || die "写入前发现目标冲突：${path#"$PROJ_DIR"/}"
+  fi
+}
+
+# preflight_target <path> <lang[:prefix]>... — 任何脚手架、拷贝或 Git 修改之前调用。
+# 空目录及尚未创建的项目保留原一键流程，包括语言脚手架自行生成的基底文件。
+preflight_target() {
+  local PROJ_DIR="${1:-.}" lang spec manifest first
+  shift
+  if [ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ]; then
+    die "检测到会重定向 Git 工作区或索引的环境变量，请在普通终端初始化"
+  fi
+  [ ! -L "$PROJ_DIR" ] || die "目标目录是软链接，请使用实际路径：$PROJ_DIR"
+  if [ ! -e "$PROJ_DIR" ]; then return 0; fi
+  [ -d "$PROJ_DIR" ] || die "目标不是目录：$PROJ_DIR"
+  PROJ_DIR="$(cd "$PROJ_DIR" && pwd -P)"
+  first="$(find "$PROJ_DIR" -mindepth 1 -maxdepth 1 -print -quit)" \
+    || die "无法读取目标目录：$PROJ_DIR"
+  [ -n "$first" ] || return 0
+
+  PANGU_EXISTING_TARGET=1
+  [ ! -L "$PROJ_DIR/.git" ] || die "目标的 .git 是软链接，终止初始化"
+  if [ -e "$PROJ_DIR/.git" ]; then
+    [ "$(git -C "$PROJ_DIR" rev-parse --show-toplevel 2>/dev/null)" = "$PROJ_DIR" ] \
+      || die "无法确认目标的 Git 工作区：$PROJ_DIR"
+    PANGU_GIT_ROOT=1
+    if git -C "$PROJ_DIR" rev-parse --verify -q HEAD >/dev/null; then PANGU_HAS_HEAD=1; fi
+  fi
+  if [ -f "$PROJ_DIR/.gitignore" ] && [ ! -L "$PROJ_DIR/.gitignore" ]; then
+    PANGU_KEEP_GITIGNORE=1
+  fi
+
+  local PANGU_PREFLIGHT=1
+  reserve_output "$PROJ_DIR/.pangu-meta.yml"
+  copy_common
+  for spec in "$@"; do
+    lang="${spec%%:*}"
+    if [ "$spec" = "$lang" ]; then copy_lang "$lang"; else copy_lang "$lang" "${spec#*:}"; fi
+    # 普通完整初始化可按语言补齐现有 manifest；禁止这些步骤跟随仓外链接。
+    if [ "$PANGU_TEMPLATES_ONLY" = "0" ] && [ "$#" = 1 ]; then
+      manifest=""
+      case "$lang" in
+        rust) manifest=Cargo.toml ;;
+        python) manifest=pyproject.toml ;;
+        java) manifest=pom.xml ;;
+        node) manifest=package.json ;;
+        php) manifest=composer.json ;;
+        ruby) manifest=Gemfile ;;
+      esac
+      if [ -n "$manifest" ] && [ -L "$PROJ_DIR/$manifest" ]; then
+        die "目标 manifest 是软链接，终止初始化：$manifest"
+      fi
+      if [ "$lang" = "node" ] && [ ! -f "$PROJ_DIR/eslint.config.js" ]; then
+        reserve_output "$PROJ_DIR/eslint.config.js"
+      fi
+    fi
+  done
+  if [ "$PANGU_CONFLICT" = "1" ]; then
+    die "预检未通过：未初始化。请先在独立空目录生成模板，再手动比较、合并。"
+  fi
+  log "存量目录预检通过；既有文件、hooks 和暂存内容不会被 harness 模板覆盖。"
+}
+
+# 只渲染正在复制的模板，绝不递归替换整个目标项目中的占位符。
+copy_template() {
+  local src="$1" dest="$2" branch_esc rendered
+  reserve_output "$dest"
+  [ "$PANGU_PREFLIGHT" = "0" ] || return 0
+  mkdir -p "$(dirname "$dest")"
+  if grep -q '__PANGU_' "$src"; then
+    branch_esc="$(printf '%s' "$PANGU_BRANCH" | sed -e 's/[&|\\]/\\&/g')"
+    rendered="$(sed -e "s|__PANGU_COV__|${PANGU_COV}|g" -e "s|__PANGU_BRANCH__|${branch_esc}|g" "$src")"
+    if [[ "$rendered" == *'__PANGU_'* ]]; then
+      die "模板仍有未识别的占位符：$src"
+    fi
+    printf '%s\n' "$rendered" > "$dest"
+  else
+    cp "$src" "$dest"
+  fi
+}
+
+# --no-codeql 直接跳过该模板，绝不删除目标中已有的 CodeQL 工作流。
 copy_common() {
   [ -d "$TPL_COMMON" ] || die "通用模板目录不存在: $TPL_COMMON"
-  log "拷贝通用 GitHub 生态文件 (dependabot/codeql/issue/pr/CODEOWNERS/editorconfig)"
-  mkdir -p "$PROJ_DIR/.github/workflows" "$PROJ_DIR/.github/ISSUE_TEMPLATE"
+  local f rel
   if [ -d "$TPL_COMMON/github" ]; then
-    cp -r "$TPL_COMMON/github/." "$PROJ_DIR/.github/"
-    if [ "$PANGU_SKIP_CODEQL" = "1" ] && [ -f "$PROJ_DIR/.github/workflows/codeql.yml" ]; then
-      rm "$PROJ_DIR/.github/workflows/codeql.yml"
-      log "--no-codeql: 已跳过 codeql.yml（SAST 由各语言专属工具兜底）"
-    fi
+    while IFS= read -r -d '' f; do
+      rel="${f#"$TPL_COMMON"/github/}"
+      if [ "$rel" = "workflows/codeql.yml" ] && [ "$PANGU_SKIP_CODEQL" = "1" ]; then
+        continue
+      fi
+      copy_template "$f" "$PROJ_DIR/.github/$rel"
+    done < <(find "$TPL_COMMON/github" -type f -print0)
   fi
   if [ "$PANGU_CHANGELOG" = "release-please" ]; then
     [ -f "$TPL_COMMON/release-please.yml" ] || die "release-please 模板缺失: $TPL_COMMON/release-please.yml"
-    cp "$TPL_COMMON/release-please.yml" "$PROJ_DIR/.github/workflows/release-please.yml"
-    log "--changelog release-please: release-please.yml 已生成（Release PR 自动维护 CHANGELOG）"
+    copy_template "$TPL_COMMON/release-please.yml" "$PROJ_DIR/.github/workflows/release-please.yml"
   fi
-  [ -f "$TPL_COMMON/.editorconfig" ] && cp "$TPL_COMMON/.editorconfig" "$PROJ_DIR/.editorconfig"
-  [ -f "$TPL_COMMON/LICENSE-MIT" ] && [ ! -f "$PROJ_DIR/LICENSE" ] && cp "$TPL_COMMON/LICENSE-MIT" "$PROJ_DIR/LICENSE"
-  ok "通用文件就位"
+  if [ -f "$TPL_COMMON/.editorconfig" ]; then
+    copy_template "$TPL_COMMON/.editorconfig" "$PROJ_DIR/.editorconfig"
+  fi
+  if [ -f "$TPL_COMMON/LICENSE-MIT" ] && [ ! -f "$PROJ_DIR/LICENSE" ]; then
+    copy_template "$TPL_COMMON/LICENSE-MIT" "$PROJ_DIR/LICENSE"
+  fi
 }
 
-# copy_lang <lang> [prefix] — 拷贝语言专属模板（ci/release → .github/workflows；其余 → 项目根）
-# prefix（可选）：多语言并存时给冲突文件加前缀，避免次语言覆盖主语言基底：
-#   - ci.yml/release.yml/codeql.yml → {prefix}-ci.yml 放 .github/workflows/
-#   - lefthook.yml/.pre-commit-config.yaml → {prefix}-lefthook.yml 放项目根，作待合并片段
-#   - 非冲突文件（rustfmt.toml/pyproject-tooling.toml/tsconfig.json 等语言配置）原样不前缀
-# 不传 prefix = 单语言模式，行为不变（向后兼容 9 个 init-{L}.sh）。
+# copy_lang <lang> [prefix] — workflows 拷入 .github/workflows；根 hook 可按语言前缀区分。
 copy_lang() {
-  local lang="$1"
-  local prefix="${2:-}"
-  local src="$SKILL_DIR/templates/$lang"
+  local lang="$1" prefix="${2:-}" src="$SKILL_DIR/templates/$1"
   [ -d "$src" ] || die "语言模板不存在: $src"
-  log "拷贝 $lang 专属模板 (ci/release/pre-commit/lefthook/配置/gitignore)${prefix:+ [prefix=$prefix]}"
-
-  # workflow 文件汇入 .github/workflows/（prefix 模式加前缀避免多语言同名覆盖）
-  # --no-release / --no-codeql 裁剪对应工作流（SKILL.md 阶段 0 意图确认的出口）
-  local wf="$PROJ_DIR/.github/workflows"
-  mkdir -p "$wf"
-  local f b dest
-  for f in ci.yml release.yml codeql.yml feature-matrix.yml; do
-    [ -f "$src/$f" ] || continue
-    if [ "$f" = "release.yml" ] && [ "$PANGU_SKIP_RELEASE" = "1" ]; then continue; fi
-    if [ "$f" = "codeql.yml" ] && [ "$PANGU_SKIP_CODEQL" = "1" ]; then continue; fi
-    if [ -n "$prefix" ]; then
-      cp "$src/$f" "$wf/${prefix}-${f}"
-    else
-      cp "$src/$f" "$wf/$f"
-    fi
+  local f b dest wf="$PROJ_DIR/.github/workflows"
+  for b in ci.yml release.yml codeql.yml feature-matrix.yml; do
+    [ -f "$src/$b" ] || continue
+    if [ "$b" = "release.yml" ] && [ "$PANGU_SKIP_RELEASE" = "1" ]; then continue; fi
+    if [ "$b" = "codeql.yml" ] && [ "$PANGU_SKIP_CODEQL" = "1" ]; then continue; fi
+    copy_template "$src/$b" "$wf/${prefix:+$prefix-}$b"
   done
 
-  # 其余文件（.pre-commit-config.yaml / lefthook.yml / 语言配置）放项目根
-  # dotglob: 让 glob 匹配 .pre-commit-config.yaml 等点开头文件（否则被静默漏拷 → pre-commit 永不安装）
-  # nullglob: 目录为空时 glob 返回空，避免字面量 "$src/*" 误入循环
   local _restore_shopt
-  # ponytail: shopt -p 在被查询选项未全部 enabled 时返回非 0（bash 文档：list 模式仅当全部 enabled 才 0）。
-  # set -e 下赋值会继承该退出码并静默退出函数。|| true 吞退出码，输出文本（用于 eval 恢复）不受影响。
+  # Bash 3.2 下 shopt -p 在未启用时返回非零；只取恢复命令。
   _restore_shopt=$(shopt -p dotglob nullglob || true)
   shopt -s dotglob nullglob
   for f in "$src"/*; do
     [ -f "$f" ] || continue
-    b="$(basename "$f")"
+    b="${f##*/}"
     case "$b" in
-      ci.yml|release.yml|codeql.yml|feature-matrix.yml) continue ;;  # 已拷到 workflows
-      .gitignore) continue ;;  # ponytail: 由下方合并逻辑独占处理（首语言 cp 成基底/后续追加带段头段落）；循环里 cp 会让次语言覆盖主语言基底 + 同语言重复写入
-      *.bak|*.bak.*|*.orig|*.backup|*.swp|*~) continue ;;  # ponytail: 防编辑器/darwin 备份残留污染用户项目。*.bak.* 覆盖 darwin 的 .bak.YYYYMMDD-HHMM 命名（曾发生 lefthook.yml.bak.20260702-0000 被拷入新项目根）
+      ci.yml|release.yml|codeql.yml|feature-matrix.yml|.gitignore) continue ;;
+      *.bak|*.bak.*|*.orig|*.backup|*.swp|*~) continue ;;
+      eslint-flat.snippet.js)
+        if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
+          if [ ! -f "$PROJ_DIR/eslint.config.js" ]; then
+            copy_template "$f" "$PROJ_DIR/eslint.config.js"
+          fi
+          continue
+        fi ;;
+      cargo-profile.snippet.toml|pyproject-tooling.toml|prettier.snippet.json|pom-plugins.snippet.xml)
+        # 仅模板模式不复制需写入 manifest 的临时片段，更不清理原目录的同名文件。
+        if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then continue; fi ;;
     esac
-    # prefix 模式：hook 配置加前缀作待合并片段；语言配置（rustfmt.toml 等）原样
     if [ -n "$prefix" ] && { [ "$b" = "lefthook.yml" ] || [ "$b" = ".pre-commit-config.yaml" ]; }; then
-      dest="$PROJ_DIR/${prefix}-${b}"
+      dest="$PROJ_DIR/${prefix}-$b"
     else
       dest="$PROJ_DIR/$b"
     fi
-    cp "$f" "$dest"
+    copy_template "$f" "$dest"
   done
   eval "$_restore_shopt"
-  # 合并语言 .gitignore（追加到通用 .gitignore 之后）
-  if [ -f "$src/.gitignore" ] && [ ! -f "$PROJ_DIR/.gitignore" ]; then
-    cp "$src/.gitignore" "$PROJ_DIR/.gitignore"
-  elif [ -f "$src/.gitignore" ]; then
-    printf '\n# --- %s ---\n' "$lang" >> "$PROJ_DIR/.gitignore"
-    cat "$src/.gitignore" >> "$PROJ_DIR/.gitignore"
-  fi
-  ok "$lang 模板就位"
-}
 
-# render_placeholders — 把模板占位符渲染为本次初始化的实际值。
-# 占位符（预存在模板里，阈值/分支改动无需手改 9 套模板）:
-#   __PANGU_COV__     → ${PANGU_COV}（覆盖率门禁阈值）
-#   __PANGU_BRANCH__  → ${PANGU_BRANCH}（默认分支：CI push 触发 + diff coverage 基线）
-# 渲染后仍有 __PANGU_* 残留 = 渲染遗漏，fail-closed 报错（禁止带占位符入库）。
-render_placeholders() {
-  local hits=0 f
-  # 分支名可含 / | & 等特殊字符（如 feature/x），替换前按 sed|分隔符转义
-  local branch_esc
-  branch_esc="$(printf '%s' "$PANGU_BRANCH" | sed -e 's/[&|\\]/\\&/g')"
-  # 排除依赖目录：存量项目叠加（--templates-only）时项目里可能有 node_modules/vendor/target
-  # （实测 45k 文件项目两次扫描 ~1.7s，一次性命令可接受；排除依赖目录后更小）
-  while IFS= read -r -d '' f; do
-    sed -i.bak -e "s|__PANGU_COV__|${PANGU_COV}|g" -e "s|__PANGU_BRANCH__|${branch_esc}|g" "$f"
-    rm -f "${f}.bak"
-    hits=$((hits + 1))
-  done < <(grep -rl --null --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=vendor \
-      --exclude-dir=target --exclude-dir=.venv \
-      -e '__PANGU_COV__' -e '__PANGU_BRANCH__' "$PROJ_DIR" 2>/dev/null || true)
-  if [ "$hits" -gt 0 ]; then
-    ok "占位符已渲染 (cov=${PANGU_COV}% branch=${PANGU_BRANCH}，${hits} 个文件)"
-  fi
-  if grep -rq --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=vendor \
-      --exclude-dir=target --exclude-dir=.venv \
-      '__PANGU_' "$PROJ_DIR" 2>/dev/null; then
-    grep -rn --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=vendor \
-      --exclude-dir=target --exclude-dir=.venv \
-      '__PANGU_' "$PROJ_DIR" 2>/dev/null | head -20 >&2 || true
-    die "占位符渲染后有残留（见上）：render_placeholders 未覆盖该占位符名"
+  if [ -f "$src/.gitignore" ] && [ "$PANGU_KEEP_GITIGNORE" = "0" ]; then
+    if [ "$PANGU_PREFLIGHT" = "0" ] && [ -f "$PROJ_DIR/.gitignore" ] && [ ! -L "$PROJ_DIR/.gitignore" ]; then
+      # 新项目的脚手架 / 本次运行的主语言已生成基底。
+      printf '\n# --- %s ---\n' "$lang" >> "$PROJ_DIR/.gitignore"
+      cat "$src/.gitignore" >> "$PROJ_DIR/.gitignore"
+    else
+      copy_template "$src/.gitignore" "$PROJ_DIR/.gitignore"
+    fi
   fi
 }
 
@@ -246,6 +320,7 @@ render_placeholders() {
 # copier .copier-answers.yml 思路的最小闭环：pangu 不自动合并模板升级（生成物归项目所有），
 # 但可追溯由哪个 pangu 版本/参数生成，模板演进后对照 repo 对应 tag 手动 diff。
 write_pangu_meta() {
+  reserve_output "$PROJ_DIR/.pangu-meta.yml"
   local pangu_version
   # skill.json 缺失是合法状态（fake root/模板-only 场景）；set -e 下 sed 的退出码 2 会静默杀死 init，须连同退出码一起吞
   pangu_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SKILL_DIR/skill.json" 2>/dev/null | head -1 || true)"
@@ -275,8 +350,10 @@ write_pangu_meta() {
 
 git_init() {
   cd "$PROJ_DIR"
-  if [ -d .git ]; then
-    log "检测到 .git（语言脚手架或既有仓库已创建），git init 已就位"
+  if [ -e .git ]; then
+    log "检测到 .git，跳过 git init"
+  elif [ "$PANGU_EXISTING_TARGET" = "1" ] && [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
+    log "存量目录仅生成模板，跳过 git init"
   else
     log "git init"
     git init -q
@@ -286,6 +363,10 @@ git_init() {
 
 # install_hooks — 调用 install-hooks.sh（pre-commit + lefthook 按已装工具启用）
 install_hooks() {
+  if [ "$PANGU_EXISTING_TARGET" = "1" ] || [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
+    log "不自动安装本地 hooks；先核对原有配置再按需启用"
+    return 0
+  fi
   cd "$PROJ_DIR"
   log "安装本地 commit hooks"
   bash "$SKILL_DIR/scripts/install-hooks.sh" || warn "hook 安装未全部完成（见上方提示）"
@@ -317,13 +398,22 @@ merge_node_snippet() {
   )
 }
 
-# harness_finalize — 渲染占位符、记录生成来源、stage 全部文件并打印下一步指引
+# 新项目沿用自动暂存；已有项目的索引完全交给用户。
+stage_initial_files() {
+  if [ "$PANGU_EXISTING_TARGET" = "1" ]; then
+    log "存量项目未自动暂存；请用 git status 核对后按路径暂存所需文件"
+  else
+    git add -A
+  fi
+}
+
+# harness_finalize — 记录生成来源，按新旧项目区分暂存，打印下一步指引。
 harness_finalize() {
   cd "$PROJ_DIR"
-  templates_only_cleanup
-  render_placeholders
   write_pangu_meta
-  git add -A 2>/dev/null || true
+  stage_initial_files
+  local commit_hint='git commit -m "chore: bootstrap project harness"'
+  if [ "$PANGU_EXISTING_TARGET" = "1" ]; then commit_hint="核对 git status 后按路径暂存，再单独提交"; fi
   cat <<EOF
 
 ————————————————————————————————————————————————————————
@@ -337,7 +427,7 @@ harness_finalize() {
   3. 配置发布 secret（可选）:
        "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/references/registry-secrets.md"
   4. 首次提交:
-       git commit -m "chore: bootstrap project harness"
+       $commit_hint
   5. 推 tag 触发 release（自动建 GitHub Release，配了 secret 则发 registry）:
        git tag v0.1.0 && git push --tags
   6. 诊断 harness 完整性（文件/YAML/hooks/门禁）:
@@ -355,6 +445,7 @@ apply_ffi_harness() {
   local bind_lang="$1"
   PROJ_DIR="${PROJ_DIR:-$(pwd)}"
   cd "$PROJ_DIR"
+  PROJ_DIR="$(pwd -P)"
 
   local bind_manifest bind_marker scaffold_cmd
   case "$bind_lang" in
@@ -380,6 +471,7 @@ apply_ffi_harness() {
   grep -q "$bind_marker" "$PROJ_DIR/$bind_manifest" 2>/dev/null \
     || warn "未在 $bind_manifest 找到 '$bind_marker' 标志——确认这是 $bind_lang FFI（而非纯 rust）项目"
 
+  preflight_target "$PROJ_DIR" rust "$bind_lang:$bind_lang"
   log "检测到 $bind_lang FFI 脚手架，叠加 harness"
   copy_common
   copy_lang rust                          # 基底 ci.yml/release.yml/lefthook.yml/.pre-commit-config.yaml
@@ -400,10 +492,10 @@ apply_ffi_harness() {
 # 依赖 init-multi.sh 设的 $PROJ_DIR + ${LANGS}（逗号分隔语言列表）。
 harness_finalize_multi() {
   cd "$PROJ_DIR"
-  templates_only_cleanup
-  render_placeholders
   write_pangu_meta
-  git add -A 2>/dev/null || true
+  stage_initial_files
+  local commit_hint='git commit -m "chore: bootstrap multi-lang harness"'
+  if [ "$PANGU_EXISTING_TARGET" = "1" ]; then commit_hint="核对 git status 后按路径暂存，再单独提交"; fi
   # 收集待合并 hook 片段文件列表（在 heredoc 外计算，避免 shellcheck SC2012）
   local _hook_fragments
   _hook_fragments=$(find "$PROJ_DIR" -maxdepth 1 \( -name '*-.pre-commit-config.yaml' -o -name '*-lefthook.yml' \) 2>/dev/null | sed 's/^/  - /' || echo '  （无）')
@@ -424,7 +516,7 @@ $_hook_fragments
        lefthook install       # 需先 brew install lefthook
   3. 各语言 dev 依赖与配置见对应子目录
   4. 首次提交:
-       git commit -m "chore: bootstrap multi-lang harness"
+       $commit_hint
 ————————————————————————————————————————————————————————
 EOF
 }

@@ -21,6 +21,7 @@ elif [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then PKG=""; PKG_DEV_FLAG=""
 else die "缺少 pnpm、npm 或 bun（请先安装 Node.js 与任一包管理器）"; fi
 
 PROJ_NAME="${1:-}"
+preflight_target "$PROJ_NAME" node
 if [ -n "$PROJ_NAME" ]; then
   mkdir -p "$PROJ_NAME" && cd "$PROJ_NAME"
 fi
@@ -52,13 +53,15 @@ if [ "$PANGU_TEMPLATES_ONLY" != "1" ]; then
 fi
 
 # 落地配置文件（snippet → 真实文件名，绕过 config-protection 模板保护）
-if [ -f eslint-flat.snippet.js ] && [ ! -f eslint.config.js ]; then
-  cp eslint-flat.snippet.js eslint.config.js
-  rm eslint-flat.snippet.js
-  ok "eslint.config.js 已生成"
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then
+  if [ -f eslint-flat.snippet.js ] && [ ! -f eslint.config.js ]; then
+    reserve_output "$PROJ_DIR/eslint.config.js"
+    mv eslint-flat.snippet.js eslint.config.js
+    ok "eslint.config.js 已生成"
+  fi
+  # 使用公共函数合并 prettier snippet（与 init-multi.sh 共享）
+  merge_node_snippet "$PROJ_DIR"
 fi
-# 使用公共函数合并 prettier snippet（与 init-multi.sh 共享）
-merge_node_snippet "$PROJ_DIR"
 
 git_init
 install_hooks

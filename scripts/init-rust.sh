@@ -21,6 +21,7 @@ case "$PROJ_KIND" in
 esac
 
 # 幂等保护：检测目标目录是否已有 Cargo.toml
+preflight_target "$PROJ_NAME" rust
 if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
   warn "templates-only：跳过 cargo 脚手架（冒烟测试/存量目录叠加用）"
   if [ -n "$PROJ_NAME" ]; then
@@ -51,22 +52,20 @@ copy_lang rust
 # 追加 release profile 优化配置（LTO/codegen-units=1/strip/panic）到 Cargo.toml
 # cargo init 默认 Cargo.toml 不含 [profile.release]，社区 release 标配需手动加
 # 注意：library 项目建议删 panic = "abort"（依赖该 library 的 binary 将无法 catch panic 续跑）
-if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
-  rm -f "$PROJ_DIR/cargo-profile.snippet.toml"   # 无脚手架即无 Cargo.toml，snippet 无从追加（finalize 统一清理兜底）
-elif [ -f "$PROJ_DIR/cargo-profile.snippet.toml" ] && [ -f "$PROJ_DIR/Cargo.toml" ]; then
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ] && [ -f "$PROJ_DIR/cargo-profile.snippet.toml" ] && [ -f "$PROJ_DIR/Cargo.toml" ]; then
   if grep -q '\[profile.release\]' "$PROJ_DIR/Cargo.toml"; then
     warn "Cargo.toml 已含 [profile.release]，跳过追加（请手动核对优化标志）"
   else
     # library 模式：去掉 panic = "abort" 行（library 不应设 panic 策略）
     if [ "$PROJ_KIND" = "lib" ]; then
-      grep -v 'panic = "abort"' "$PROJ_DIR/cargo-profile.snippet.toml" > "$PROJ_DIR/cargo-profile.snippet.toml.tmp"
-      mv "$PROJ_DIR/cargo-profile.snippet.toml.tmp" "$PROJ_DIR/cargo-profile.snippet.toml"
+      profile="$(grep -v 'panic = "abort"' "$PROJ_DIR/cargo-profile.snippet.toml")"
+      printf '\n%s\n' "$profile" >> "$PROJ_DIR/Cargo.toml"
       ok "Cargo.toml 已追加 [profile.release]（library 模式，不含 panic=abort）"
     else
+      printf '\n' >> "$PROJ_DIR/Cargo.toml"
+      cat "$PROJ_DIR/cargo-profile.snippet.toml" >> "$PROJ_DIR/Cargo.toml"
       ok "Cargo.toml 已追加 [profile.release]（lto=thin/codegen-units=1/strip=symbols/panic=abort）"
     fi
-    printf '\n' >> "$PROJ_DIR/Cargo.toml"
-    cat "$PROJ_DIR/cargo-profile.snippet.toml" >> "$PROJ_DIR/Cargo.toml"
   fi
   rm -f "$PROJ_DIR/cargo-profile.snippet.toml"
 fi

@@ -46,6 +46,26 @@ for L in "${LANG_ARR[@]}"; do
   _seen="$_seen $L"
 done
 
+# 预检所有语言（含次语言的前缀文件）后再创建任何脚手架。
+plan=("${LANG_ARR[0]}")
+for ((i=1; i<${#LANG_ARR[@]}; i++)); do
+  L="${LANG_ARR[$i]}"
+  plan+=("$L:$L")
+done
+preflight_target "$ROOT_NAME" "${plan[@]}"
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then
+  for L in "${LANG_ARR[@]}"; do
+    sub="${ROOT_NAME:-.}/$L"
+    if [ -L "$sub" ] || { [ -e "$sub" ] && [ ! -d "$sub" ]; }; then
+      die "语言脚手架路径不是普通目录：$sub"
+    fi
+    if [ -d "$sub" ]; then
+      first="$(find "$sub" -mindepth 1 -maxdepth 1 -print -quit)" || die "无法读取语言目录：$sub"
+      [ -z "$first" ] || die "已有语言目录：$sub。请使用 --templates-only 或在独立空目录生成后合并。"
+    fi
+  done
+fi
+
 # 确定仓库根
 if [ -n "$ROOT_NAME" ]; then
   mkdir -p "$ROOT_NAME" && cd "$ROOT_NAME"
@@ -209,18 +229,18 @@ setup_lang_deps() {
 # --- 主语言：脚手架 + harness 基底 ---
 MAIN="${LANG_ARR[0]}"
 log "主语言: ${MAIN}（基底 ci.yml/release.yml/hook）"
-scaffold_lang "$MAIN" "$PROJ_DIR/$MAIN"
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then scaffold_lang "$MAIN" "$PROJ_DIR/$MAIN"; fi
 copy_common
 copy_lang "$MAIN"
-setup_lang_deps "$MAIN"
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then setup_lang_deps "$MAIN"; fi
 
 # --- 次语言：脚手架 + harness prefix 片段 ---
 for ((i=1; i<${#LANG_ARR[@]}; i++)); do
   L="${LANG_ARR[$i]}"
   log "次语言: ${L}（prefix ${L}- 片段）"
-  scaffold_lang "$L" "$PROJ_DIR/$L"
+  if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then scaffold_lang "$L" "$PROJ_DIR/$L"; fi
   copy_lang "$L" "$L"
-  setup_lang_deps "$L"
+  if [ "$PANGU_TEMPLATES_ONLY" = "0" ]; then setup_lang_deps "$L"; fi
 done
 
 echo

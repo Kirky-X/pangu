@@ -129,9 +129,9 @@ init-skill.sh 完成 skill 仓库初始化后，发版时按 `references/skill-r
 
 ### 🔴 阶段 0 · 意图确认（必做 · CHECKPOINT）
 
-先做只读预检：核对目标的实际路径、git 根、现有工作区改动及已有 CI/hooks；目录不存在或为空时，按用户指定路径初始化。对非空目录，先列出计划新增、覆盖及删除的文件（没有该脚本支持的 dry-run 时，先在独立空目录生成模板再比较），不要用「跳过语言脚手架」推断 CI 或配置也不会被覆盖。命令行脚手架和模板生成有独立的联网、安装、发布边界；不把生成发布配置当成发布授权。
+先做只读预检：核对实际路径、Git 根、工作区和已有 CI/hooks。空目录可按用户指定路径初始化；已有项目优先在独立空目录用 `--templates-only` 生成同参数模板、比较增量，再决定如何合并。初始化脚本会提前检查存量项目中同名的模板路径，包括工作区、Git 索引和 HEAD；冲突时在写入前报告，不能强制覆盖。原有 `.gitignore` 和 LICENSE 保留；`--no-release`、`--no-codeql` 只影响新模板，不删除旧工作流。
 
-复述给用户：语言、包管理器偏好、是否发 registry、项目路径。**🛑 破坏性操作（在已有项目目录跑 init 会覆盖 .gitignore/CI 文件）前必须确认**；空目录可直接执行。语言/包管理器未定 → 必须先 AskUserQuestion 暴露权衡，禁止替用户拍板。
+复述给用户：语言、包管理器偏好、是否发 registry、项目路径。**存量项目不自动安装本地 hooks、不自动暂存**。仅模板模式不运行语言脚手架、依赖安装或 manifest 合并；完整模式仍可能修改依赖清单或添加语言骨架，不能当作无副作用的预览。需要替换或删除旧文件时，先确认具体路径与改动。语言/包管理器未定 → 先暴露权衡再确认；发布仍需单独授权。
 
 可选 harness 旗标（按需求向用户确认后追加到 init 命令）：
 
@@ -143,7 +143,7 @@ init-skill.sh 完成 skill 仓库初始化后，发版时按 `references/skill-r
 | `--no-release` | 不生成 release.yml | 生成 |
 | `--no-codeql` | 不生成 codeql.yml | 生成 |
 | `--changelog release-please` | 附加 Release PR 自动维护 CHANGELOG（前提：commit 语义合规） | 人工维护 |
-| `--templates-only` | 只拷 harness 模板，跳过脚手架与依赖安装（存量项目叠加/冒烟测试） | 完整初始化 |
+| `--templates-only` | 只生成 harness 文件，跳过脚手架、依赖安装、manifest 合并和本地 hooks（可在独立空目录生成后比较） | 完整初始化 |
 
 ### 阶段 1 · 语言初始化
 
@@ -154,7 +154,7 @@ bash "$SKILL/scripts/init-rust.sh" my-project --profile core # 核心业务阈�
 bash "$SKILL/scripts/init-rust.sh" my-project lib --no-codeql --branch master
 ```
 
-脚本自包含：语言原生脚手架 + 拷贝 harness 模板（`templates/common/` + `templates/{L}/`）+ 渲染占位符（阈值/分支）+ 写 `.pangu-meta.yml` 生成来源记录 + git init + 装本地 hooks（pre-commit framework + lefthook 双产出，择一启用，详见 `references/hooks-compare.md`）。多语言混合项目走专属脚本（见上方「混合项目路由」），用法与前置步骤见各脚本头部注释。
+完整新项目初始化包括语言脚手架、harness 模板（`templates/common/` + `templates/{L}/`）、渲染生成文件的阈值/分支、`.pangu-meta.yml`、git init、安装本地 hooks 和首次暂存。pre-commit framework 与 lefthook 的配置均生成，择一启用（见 `references/hooks-compare.md`）。已有项目叠加模板后先看 `git status`，只按路径暂存本次确认的改动。多语言混合项目走专属脚本，已有语言子目录时不要直接重跑原生脚手架。
 
 ### 阶段 2 · GitHub CI 质量门禁
 

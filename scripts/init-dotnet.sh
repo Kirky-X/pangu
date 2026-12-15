@@ -19,6 +19,7 @@ case "$KIND" in
   *) die "第二参数 kind 须为 console | classlib | web（默认 console）" ;;
 esac
 
+preflight_target "$PROJ_NAME" dotnet
 if [ -n "$PROJ_NAME" ]; then
   mkdir -p "$PROJ_NAME" && cd "$PROJ_NAME"
 fi

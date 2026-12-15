@@ -21,6 +21,7 @@ case "$KIND" in
 esac
 
 # 幂等保护：检测目标目录是否已有 pyproject.toml
+preflight_target "$PROJ_NAME" python
 if [ "$PANGU_TEMPLATES_ONLY" = "1" ]; then
   warn "templates-only：跳过 uv 脚手架（冒烟测试/存量目录叠加用）"
   if [ -n "$PROJ_NAME" ]; then
@@ -57,7 +58,7 @@ fi
 # 工具配置（ruff/mypy/bandit/pytest/coverage）在 pyproject-tooling.toml
 # → 合并进 uv 生成的 pyproject.toml，合并后删除该 snippet 文件
 # （与 init-node.sh prettier.snippet.json 自动合并模式对齐）
-if [ -f "$PROJ_DIR/pyproject-tooling.toml" ]; then
+if [ "$PANGU_TEMPLATES_ONLY" = "0" ] && [ -f "$PROJ_DIR/pyproject-tooling.toml" ]; then
   if [ -f "$PROJ_DIR/pyproject.toml" ] && ! grep -q '^\[tool\.ruff\]' "$PROJ_DIR/pyproject.toml" 2>/dev/null; then
     printf '\n# --- pangu tooling snippet（init-python.sh 自动合并）---\n' >> "$PROJ_DIR/pyproject.toml"
     cat "$PROJ_DIR/pyproject-tooling.toml" >> "$PROJ_DIR/pyproject.toml"
