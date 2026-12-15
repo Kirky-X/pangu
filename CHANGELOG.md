@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+### Changed
+
+- 旧项目初始化前检查已有配置，避免覆盖文件或改动无关暂存；统一校验离线自检脚本快照。
+- Protect existing project configuration and unrelated staged files during initialization; verify vendored offline lint snapshots.
+
 ## 0.1.11
 
 ### Added
