@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "version": "1.0.0",
+  "sha256": "9ba5c45dff1f445587c38791a683674b3b8f4f69a3dcaf3a29218e342f911c69",
+  "replace_from": [],
+  "skills": [
+    "cangjie",
+    "dayv",
+    "diting",
+    "element-dev",
+    "flutter-dev",
+    "hap-dev",
+    "kueiku",
+    "liuxiang",
+    "lizhu",
+    "ouyezi",
+    "pangu",
+    "pua",
+    "specmark",
+    "tiangang",
+    "wudaozi",
+    "xizhi"
+  ]
+}

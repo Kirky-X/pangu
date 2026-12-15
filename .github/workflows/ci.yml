@@ -201,6 +201,9 @@ jobs:
       - name: Selfcheck (index + integrity, smoke skipped)
         run: SMC_SKIP=1 bash scripts/selfcheck.sh
 
+      - name: Verify offline skill-lint snapshot distribution
+        run: python3 -B -m unittest discover -s tests -p test_vendor_skill_lint.py
+
   # init 端到端冒烟：9 语言 templates-only 真跑 init 脚本并断言产物
   # （文件齐全/占位符渲染/YAML 可解析/git 初始化/hook 等价性基线/参数化裁剪）
   smoke:

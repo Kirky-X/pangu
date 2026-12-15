@@ -12,6 +12,26 @@
 
 其他布局（含 `package.json` / `.claude-plugin/plugin.json` / `.codex-plugin/plugin.json` / `gemini-extension.json`）同样适用——`bump-skill-version.sh` 自动检测文件存在性，不存在的静默跳过。
 
+## 维护共用的 skill-lint
+
+盘古的 `scripts/skill_lint.py` 是主簇正本。`scripts/skill-lint-vendors.json`
+固定发布版本和 SHA-256，并明确列出有权同步的技能。每个技能仍把脚本随仓发布，
+离线运行不依赖盘古、软链接或网络。马良有自己的规则和回归测试，不在同步名单。
+
+```bash
+# 在盘古仓运行。默认只比较当前字节，不写文件。
+python3 scripts/vendor-skill-lint.py --skills-root "$HOME/.zcode/skills"
+# 确认即将更新的单个技能，再执行。每次只更新一个独立的 Git 仓库。
+python3 scripts/vendor-skill-lint.py --skills-root "$HOME/.zcode/skills" --skill flutter-dev --diff
+python3 scripts/vendor-skill-lint.py --skills-root "$HOME/.zcode/skills" --skill flutter-dev --apply
+```
+
+发布新快照时，先修改正本并跑回归，再更新清单的版本和 SHA-256；只把已发布、
+已审过的旧哈希列入 `replace_from`。把正本和清单一起提交，再逐仓核对和提交。
+工具不会拉取、提交、推送或改写其他文件。未知哈希、未跟踪文件、未提交或暂存的
+目标脚本改动、软链接均阻止覆盖；需要保留的分叉应明确退出名单，而不是放宽哈希。
+检查发现过期或受阻时退出 1，输入或快照本身无效时退出 2。
+
 ---
 
 ## 步骤 1 · Set source of truth
